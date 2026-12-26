@@ -1,9 +1,8 @@
 import { extractName } from '$engine/parser/contact-extractor';
 import { headlineName } from './headline-name';
 
-// gemini's unpaid tier may use inputs to improve google's products and lets human reviewers
-// read them, so direct identifiers never leave the server. typed placeholders keep
-// "contact info present" scoreable.
+// resume text reaches a third-party model provider, so direct identifiers never leave the
+// server. typed placeholders keep "contact info present" scoreable.
 
 // takes each run whole even without an '@', since retrying from every character is quadratic
 // latin only: chinese or korean text may touch an address without a space

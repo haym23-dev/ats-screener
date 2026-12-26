@@ -15,9 +15,8 @@ EXPERIENCE
 - Cut p99 latency 38%`;
 
 const upstream = vi.fn<typeof fetch>();
-const gemini = (text: string) =>
-	Response.json({ candidates: [{ content: { parts: [{ text }] } }] });
-const groq = (content: string) => Response.json({ choices: [{ message: { content } }] });
+// both cloud legs are openai-compatible now, so they share one response shape
+const chat = (content: string) => Response.json({ choices: [{ message: { content } }] });
 const calls = () => upstream.mock.calls.map(([url]) => String(url));
 
 let n = 0;
@@ -57,45 +56,60 @@ const scan = (init?: Init) =>
 
 beforeEach(() => {
 	for (const k of Object.keys(env)) delete env[k];
-	Object.assign(env, { GEMINI_API_KEY: 'g', GROQ_API_KEY: 'q' });
+	Object.assign(env, { OPENROUTER_API_KEY: 'g', GROQ_API_KEY: 'q' });
 	upstream.mockReset();
 	vi.stubGlobal('fetch', upstream);
 });
 afterEach(() => vi.unstubAllGlobals());
 
 describe('POST /api/analyze: provider chain', () => {
-	it('walks every leg past an http error and an unparseable reply', async () => {
+	it('falls through an http error to the next leg', async () => {
 		upstream
 			.mockResolvedValueOnce(new Response('overloaded', { status: 503 }))
-			.mockResolvedValueOnce(groq('{"results": [{"sys'))
-			.mockResolvedValueOnce(gemini('```json\n{"results":[1]}\n```'));
+			.mockResolvedValueOnce(chat('{"results":[1]}'));
 		const res = await scan();
 		expect(res.status).toBe(200);
 		expect(await res.json()).toMatchObject({
 			results: [1],
-			_provider: 'gemini-3.1-flash-lite',
+			_provider: 'groq-gpt-oss-120b',
 			_fallback: false
 		});
 		expect(calls()).toEqual([
-			expect.stringContaining('gemini-3.5-flash-lite'),
-			expect.stringContaining('groq.com'),
-			expect.stringContaining('gemini-3.1-flash-lite')
+			expect.stringContaining('openrouter.ai/api/v1/chat/completions'),
+			expect.stringContaining('groq.com')
 		]);
 	});
 
-	it('moves on when a leg times out or returns no text', async () => {
-		upstream
-			.mockRejectedValueOnce(new DOMException('timed out', 'TimeoutError'))
-			.mockResolvedValueOnce(groq(''))
-			.mockResolvedValueOnce(gemini('{"results":[1]}'));
-		expect((await scan()).status).toBe(200);
-		expect(upstream).toHaveBeenCalledTimes(3);
+	it('parses a markdown-fenced json reply from the first leg', async () => {
+		upstream.mockResolvedValueOnce(chat('```json\n{"results":[1]}\n```'));
+		const res = await scan();
+		expect(res.status).toBe(200);
+		expect(await res.json()).toMatchObject({
+			results: [1],
+			_provider: 'openrouter-gemini-3.5-flash-lite',
+			_fallback: false
+		});
+		expect(upstream).toHaveBeenCalledTimes(1);
 	});
 
-	it.each(['{}', '[]', '{"results":[]}', '{"error":"cannot"}'])(
-		'moves on from a reply without results and never caches it: %s',
+	it('moves on when a leg times out', async () => {
+		upstream
+			.mockRejectedValueOnce(new DOMException('timed out', 'TimeoutError'))
+			.mockResolvedValueOnce(chat('{"results":[1]}'));
+		expect((await scan()).status).toBe(200);
+		expect(upstream).toHaveBeenCalledTimes(2);
+	});
+
+	it('moves on when a leg returns no text', async () => {
+		upstream.mockResolvedValueOnce(chat('')).mockResolvedValueOnce(chat('{"results":[1]}'));
+		expect((await scan()).status).toBe(200);
+		expect(upstream).toHaveBeenCalledTimes(2);
+	});
+
+	it.each(['{}', '[]', '{"results":[]}', '{"error":"cannot"}', 'not json at all'])(
+		'moves on from an unusable reply and never caches it: %s',
 		async (bad) => {
-			upstream.mockResolvedValueOnce(gemini(bad)).mockResolvedValueOnce(groq('{"results":[1]}'));
+			upstream.mockResolvedValueOnce(chat(bad)).mockResolvedValueOnce(chat('{"results":[1]}'));
 			const body = { mode: 'full-score', resumeText: `${RESUME} bad shape ${bad}` };
 			const good = { results: [1], _provider: 'groq-gpt-oss-120b' };
 			expect(await (await post(body)).json()).toMatchObject({ ...good, _cached: false });
@@ -105,7 +119,7 @@ describe('POST /api/analyze: provider chain', () => {
 	);
 
 	it('accepts a job description analysis, which has no results array', async () => {
-		upstream.mockResolvedValueOnce(gemini('{"requiredSkills":["sql"]}'));
+		upstream.mockResolvedValueOnce(chat('{"requiredSkills":["sql"]}'));
 		const res = await post({ mode: 'analyze-jd', jobDescription: `needs sql ${++n}` });
 		expect(await res.json()).toMatchObject({ requiredSkills: ['sql'], _fallback: false });
 		expect(upstream).toHaveBeenCalledTimes(1);
@@ -119,7 +133,7 @@ describe('POST /api/analyze: provider chain', () => {
 	});
 
 	it('serves an identical prompt from cache without a second provider call', async () => {
-		upstream.mockImplementation(async () => gemini('{"results":[1]}'));
+		upstream.mockImplementation(async () => chat('{"results":[1]}'));
 		const body = { mode: 'full-score', resumeText: `${RESUME} cached` };
 		expect(await (await post(body)).json()).toMatchObject({ _cached: false });
 		expect(await (await post(body)).json()).toMatchObject({ _cached: true });
@@ -131,7 +145,7 @@ describe('POST /api/analyze: what leaves the server', () => {
 	it('never sends contact details to a provider', async () => {
 		upstream.mockImplementation(async () => new Response('', { status: 500 }));
 		await scan();
-		expect(upstream).toHaveBeenCalledTimes(3);
+		expect(upstream).toHaveBeenCalledTimes(2);
 		for (const [, init] of upstream.mock.calls) {
 			const sent = String(init?.body);
 			expect(sent).toContain('p99 latency 38%');
@@ -162,7 +176,7 @@ describe('POST /api/analyze: rejected before any provider call', () => {
 	});
 
 	it('503 when no provider is configured', async () => {
-		delete env.GEMINI_API_KEY;
+		delete env.OPENROUTER_API_KEY;
 		delete env.GROQ_API_KEY;
 		expect((await scan()).status).toBe(503);
 	});

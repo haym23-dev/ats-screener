@@ -11,6 +11,8 @@
 	import { computeScanComparison } from '$engine/scorer/comparison';
 	import { pickQuickWins } from '$engine/scorer/quick-wins';
 	import { getExampleFor } from '$engine/suggestions/templates';
+	import { buildRemediationPrompt } from '$engine/suggestions/build-remediation-prompt';
+	import { resumeStore } from '$stores/resume.svelte';
 	import { logger } from '$lib/log';
 	import type { Suggestion, StructuredSuggestion } from '$engine/scorer/types';
 
@@ -68,6 +70,18 @@
 			}
 		}
 		return suggestions.slice(0, 5);
+	});
+
+	// copy-pasteable prompt the user can hand to an external AI model to rewrite
+	// the resume. built from the scan results + the in-memory resume text; empty
+	// string when there are no results. see $engine/suggestions/build-remediation-prompt.
+	const remediationPrompt = $derived.by(() => {
+		if (!scoresStore.hasResults) return '';
+		return buildRemediationPrompt({
+			resumeText: resumeStore.resume?.rawText ?? '',
+			jobDescription: scoresStore.hasJobDescription ? scoresStore.jobDescription : undefined,
+			results: scoresStore.results
+		});
 	});
 
 	// generates a PDF report using jsPDF
@@ -830,6 +844,73 @@
 				</div>
 			</div>
 		{/if}
+
+		<!-- copy-pasteable fix-it prompt for an external AI model -->
+		{#if remediationPrompt}
+			<div class="remediation-section">
+				<div class="remediation-header">
+					<svg
+						width="18"
+						height="18"
+						viewBox="0 0 24 24"
+						fill="none"
+						stroke="currentColor"
+						stroke-width="2"
+						stroke-linecap="round"
+						stroke-linejoin="round"
+						aria-hidden="true"
+					>
+						<path d="M12 3v3" />
+						<path d="M12 18v3" />
+						<path d="M3 12h3" />
+						<path d="M18 12h3" />
+						<circle cx="12" cy="12" r="4" />
+					</svg>
+					<h3 class="remediation-title">Fix-It Prompt for Your AI Assistant</h3>
+				</div>
+				<p class="remediation-subtitle">
+					Copy this prompt into ChatGPT, Claude, or any other AI model and it will rewrite your
+					resume to raise your ATS scores.
+				</p>
+				<pre class="remediation-prompt">{remediationPrompt}</pre>
+				<div class="remediation-actions">
+					<button
+						type="button"
+						class="copy-prompt-btn"
+						class:copied={copiedKey === 'remediation-prompt'}
+						onclick={(e) => copyExample(remediationPrompt, 'remediation-prompt', e)}
+						aria-label="Copy fix-it prompt to clipboard"
+					>
+						{#if copiedKey === 'remediation-prompt'}
+							<svg
+								width="14"
+								height="14"
+								viewBox="0 0 24 24"
+								fill="none"
+								stroke="currentColor"
+								stroke-width="3"
+							>
+								<polyline points="20,6 9,17 4,12" />
+							</svg>
+							Copied
+						{:else}
+							<svg
+								width="14"
+								height="14"
+								viewBox="0 0 24 24"
+								fill="none"
+								stroke="currentColor"
+								stroke-width="2"
+							>
+								<rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
+								<path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+							</svg>
+							Copy prompt
+						{/if}
+					</button>
+				</div>
+			</div>
+		{/if}
 	</div>
 {/if}
 
@@ -1455,6 +1536,93 @@
 		gap: 0.5rem;
 	}
 
+	/* copy-pasteable fix-it prompt card */
+	.remediation-section {
+		padding: 1.75rem;
+		background:
+			linear-gradient(135deg, rgba(139, 92, 246, 0.05), rgba(6, 182, 212, 0.04)), var(--glass-bg);
+		border: 1px solid rgba(139, 92, 246, 0.22);
+		border-radius: var(--radius-xl);
+		backdrop-filter: blur(var(--glass-blur));
+	}
+
+	.remediation-header {
+		display: flex;
+		align-items: center;
+		gap: 0.5rem;
+		margin-bottom: 0.5rem;
+		color: var(--accent-cyan);
+	}
+
+	.remediation-title {
+		font-size: 1.1rem;
+		font-weight: 700;
+		color: var(--text-primary);
+	}
+
+	.remediation-subtitle {
+		font-size: 0.85rem;
+		color: var(--text-tertiary);
+		margin-bottom: 1rem;
+	}
+
+	.remediation-prompt {
+		margin: 0;
+		padding: 1rem 1.1rem;
+		max-height: 320px;
+		overflow: auto;
+		background: rgba(0, 0, 0, 0.25);
+		border: 1px solid var(--glass-border);
+		border-radius: var(--radius-md);
+		font-family: var(--font-mono, ui-monospace, 'SF Mono', Menlo, monospace);
+		font-size: 0.75rem;
+		line-height: 1.6;
+		color: var(--text-secondary);
+		white-space: pre-wrap;
+		word-break: break-word;
+	}
+
+	.remediation-actions {
+		display: flex;
+		justify-content: flex-end;
+		margin-top: 1rem;
+	}
+
+	.copy-prompt-btn {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.45rem;
+		padding: 0.6rem 1.25rem;
+		font-size: 0.85rem;
+		font-weight: 600;
+		font-family: inherit;
+		color: var(--color-bg-primary);
+		background: var(--gradient-primary);
+		border: none;
+		border-radius: var(--radius-lg);
+		cursor: pointer;
+		transition:
+			transform 0.2s ease,
+			box-shadow 0.2s ease,
+			opacity 0.2s ease;
+	}
+
+	.copy-prompt-btn:hover {
+		transform: translateY(-1px);
+		box-shadow: 0 0 24px rgba(6, 182, 212, 0.25);
+	}
+
+	.copy-prompt-btn.copied {
+		background: #22c55e;
+		color: #05130b;
+		box-shadow: none;
+	}
+
+	.copy-prompt-btn:focus-visible {
+		outline: 2px solid var(--accent-cyan);
+		outline-offset: 2px;
+	}
+
 	.suggestion-card {
 		width: 100%;
 		text-align: left;
@@ -1830,6 +1998,13 @@
 
 		.quick-wins-impact {
 			margin-left: auto;
+		}
+
+		/* WCAG 2.5.5 touch target for the copy-prompt button */
+		.copy-prompt-btn {
+			width: 100%;
+			justify-content: center;
+			min-height: 44px;
 		}
 
 		/* suggestion cards: on narrow viewports the right-side cluster (platform

@@ -107,9 +107,9 @@ function extractJSON(raw: string): unknown {
 	return null;
 }
 
-// must exceed the sum of every provider timeout in the chain (25 + 12 + 20 = 57s) or
+// must exceed the sum of every provider timeout in the chain (25 + 12 = 37s) or
 // the last leg gets killed by the platform before it can answer, which silently turns
-// a 3-provider chain into a shorter one
+// the chain into a shorter one
 export const config = {
 	maxDuration: 60
 };

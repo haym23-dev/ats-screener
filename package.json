@@ -72,5 +72,13 @@
 	},
 	"optionalDependencies": {
 		"ldapts": "^9.3.3"
-	}
+	},
+	"overrides": {
+		"rollup@<4.59.0": "^4.59.0"
+	},
+	"trustedDependencies": [
+		"esbuild",
+		"sharp",
+		"workerd"
+	]
 }

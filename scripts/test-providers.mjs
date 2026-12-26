@@ -115,7 +115,7 @@ function log(name, r) {
 
 if (providers.length === 0) {
 	console.log(
-		'no providers configured. set GEMINI_API_KEY, GROQ_API_KEY or OLLAMA_BASE_URL in .env'
+		'no providers configured. set OPENROUTER_API_KEY, GROQ_API_KEY or OLLAMA_BASE_URL in .env'
 	);
 	process.exit(1);
 }

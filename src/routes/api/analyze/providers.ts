@@ -1,10 +1,11 @@
 // LLM provider abstraction for /api/analyze, in its own module so chain composition is
 // unit-testable without mounting the route.
 //
-// cloud chain: gemini-3.5-flash-lite -> groq gpt-oss-120b -> gemini-3.1-flash-lite.
-// gemini free-tier quotas are per project per model, so the second google leg draws on a
-// separate pool. groq sits in the middle because it is cross-vendor and, when its 8k tpm
-// can't admit the request, it 429s or 413s in under 100ms instead of burning the last leg's budget.
+// cloud chain: google/gemini-3.5-flash-lite (via OpenRouter) -> groq gpt-oss-120b.
+// both legs speak the OpenAI chat completions shape, so they differ only by url, key and
+// model id; OpenRouter bills the google model per token. groq sits after it because it is
+// cross-vendor and, when its 8k tpm can't admit the request, it 429s or 413s in under
+// 100ms instead of burning the openrouter leg's budget.
 // self-hosters can prepend Ollama by setting OLLAMA_BASE_URL (and optionally
 // OLLAMA_MODEL, plus OLLAMA_API_KEY for proxied / auth-gated daemons); the
 // request handler treats Ollama as a configured provider so a fork running
@@ -19,16 +20,10 @@ export interface LLMProvider {
 	extractText: (response: unknown) => string;
 }
 
-// shared extractor for all Google Generative Language API models. defensive
-// against null / non-object payloads because optional chaining only saves us
-// AFTER a non-null object base; a malformed response that decodes to null
-// still throws on `.candidates` without this guard.
-const googleExtractText = (data: unknown) => {
-	if (!data || typeof data !== 'object') return '';
-	const d = data as { candidates?: { content?: { parts?: { text?: string }[] } }[] };
-	return d.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
-};
-
+// shared extractor for openai-compatible chat completions, used by the openrouter and
+// groq legs. defensive against null / non-object payloads because optional chaining only
+// saves us AFTER a non-null object base; a malformed response that decodes to null still
+// throws on `.choices` without this guard.
 const openAIExtractText = (data: unknown) => {
 	if (!data || typeof data !== 'object') return '';
 	const d = data as { choices?: { message?: { content?: string } }[] };
@@ -38,41 +33,40 @@ const openAIExtractText = (data: unknown) => {
 // measured against the real full-scoring prompt (both slices at their caps): ~6,070 tokens
 // in, 2,350-3,700 out. output size tracks the fixed 6-platform schema, not resume length.
 //
-// INVARIANT: maxOutputTokens / slowest-observed-throughput must stay under timeoutMs,
-// or a response that legitimately runs to its full budget gets aborted mid-flight and
-// burns the fallback too. 6144 / 311 tok/s = 19.8s against a 25s timeout.
-const GOOGLE_MAX_OUTPUT_TOKENS = 6144;
+// INVARIANT: max_tokens / slowest-observed-throughput must stay under timeoutMs, or a
+// response that legitimately runs to its full budget gets aborted mid-flight and burns the
+// fallback too. 6144 / 311 tok/s = 19.8s against a 25s timeout.
+const OPENROUTER_MAX_TOKENS = 6144;
 
-export function buildGoogleProvider(
+// OpenRouter is openai-compatible, so this leg matches the groq one; only the url, key and
+// model id differ. google model ids carry a vendor prefix here.
+export function buildOpenRouterProvider(
 	name: string,
 	model: string,
-	opts?: { jsonMode?: boolean; timeoutMs?: number; maxOutputTokens?: number }
+	opts?: { maxTokens?: number; timeoutMs?: number }
 ): LLMProvider {
 	return {
 		name,
-		configKey: 'GEMINI_API_KEY',
+		configKey: 'OPENROUTER_API_KEY',
 		// flash-lite answers the full prompt in 7-11s measured; 25s covers a full-budget response
 		timeoutMs: opts?.timeoutMs ?? 25_000,
 		buildRequest: (prompt, apiKey) => ({
-			url: `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+			url: 'https://openrouter.ai/api/v1/chat/completions',
 			init: {
 				method: 'POST',
-				// key goes in the header, not ?key=, so it stays out of urls and request lines
-				headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
+				headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
 				body: JSON.stringify({
-					contents: [{ parts: [{ text: prompt }] }],
-					generationConfig: {
-						temperature: 0.3,
-						topP: 0.85,
-						maxOutputTokens: opts?.maxOutputTokens ?? GOOGLE_MAX_OUTPUT_TOKENS,
-						// default on: the scoring contract is JSON, and without this the
-						// model returns prose that extractJSON has to salvage
-						...(opts?.jsonMode !== false && { responseMimeType: 'application/json' })
-					}
+					model,
+					messages: [{ role: 'user', content: prompt }],
+					temperature: 0.3,
+					top_p: 0.85,
+					max_tokens: opts?.maxTokens ?? OPENROUTER_MAX_TOKENS,
+					// the scoring contract is json; without this the model returns prose
+					response_format: { type: 'json_object' }
 				})
 			}
 		}),
-		extractText: googleExtractText
+		extractText: openAIExtractText
 	};
 }
 
@@ -172,7 +166,7 @@ export function buildOllamaProvider(
 // every env var buildProviders reads. the route copies exactly these out of $env, so a
 // name missing here silently disables a whole leg no matter how the var is configured
 export const PROVIDER_ENV_KEYS = [
-	'GEMINI_API_KEY',
+	'OPENROUTER_API_KEY',
 	'GROQ_API_KEY',
 	'OLLAMA_BASE_URL',
 	'OLLAMA_MODEL',
@@ -187,24 +181,16 @@ export function buildProviders(env: Record<string, string>): LLMProvider[] {
 		const apiKey = env.OLLAMA_API_KEY || undefined;
 		providers.push(buildOllamaProvider(`ollama-${model}`, model, { apiKey }));
 	}
-	if (env.GEMINI_API_KEY) {
-		// gemma 4 31B is excluded: ~110s per call and markdown-fenced output instead of json
-		providers.push(buildGoogleProvider('gemini-3.5-flash-lite', 'gemini-3.5-flash-lite'));
+	if (env.OPENROUTER_API_KEY) {
+		providers.push(
+			buildOpenRouterProvider('openrouter-gemini-3.5-flash-lite', 'google/gemini-3.5-flash-lite')
+		);
 	}
 	if (env.GROQ_API_KEY) {
 		// the only groq free-tier model that fits: qwen3.8-27b caps output at 1k tokens/min,
 		// gpt-oss-20b fails json_object validation on this prompt
 		providers.push(
 			buildGroqProvider('groq-gpt-oss-120b', 'openai/gpt-oss-120b', { reasoningEffort: 'low' })
-		);
-	}
-	if (env.GEMINI_API_KEY) {
-		// 2,350 out measured at 317 tok/s; 5120 keeps a full budget inside the shorter timeout
-		providers.push(
-			buildGoogleProvider('gemini-3.1-flash-lite', 'gemini-3.1-flash-lite', {
-				timeoutMs: 20_000,
-				maxOutputTokens: 5120
-			})
 		);
 	}
 	return providers;

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
 	buildProviders,
 	buildOllamaProvider,
-	buildGoogleProvider,
+	buildOpenRouterProvider,
 	buildGroqProvider,
 	PROVIDER_ENV_KEYS
 } from '../../../src/routes/api/analyze/providers';
@@ -12,27 +12,25 @@ describe('buildProviders: chain composition', () => {
 		expect(buildProviders({})).toEqual([]);
 	});
 
-	// groq sits between the google legs: cross-vendor, and it 429s fast once its tpm is spent
-	it('hosted env (Gemini + Groq) composes [3.5 flash-lite, groq, 3.1 flash-lite]', () => {
+	// groq sits after the openrouter leg: cross-vendor, and it 429s fast once its tpm is spent
+	it('hosted env (OpenRouter + Groq) composes [openrouter-gemini, groq]', () => {
 		const chain = buildProviders({
-			GEMINI_API_KEY: 'fake-gemini',
+			OPENROUTER_API_KEY: 'fake-openrouter',
 			GROQ_API_KEY: 'fake-groq'
 		});
 		expect(chain.map((p) => p.name)).toEqual([
-			'gemini-3.5-flash-lite',
-			'groq-gpt-oss-120b',
-			'gemini-3.1-flash-lite'
+			'openrouter-gemini-3.5-flash-lite',
+			'groq-gpt-oss-120b'
 		]);
 	});
 
-	// gemini free-tier quotas are per model, so two google legs are two separate pools
-	it('gemini alone still yields two distinct google models', () => {
-		const chain = buildProviders({ GEMINI_API_KEY: 'fake-gemini' });
-		expect(chain.map((p) => p.name)).toEqual(['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite']);
+	it('the openrouter key alone yields the single openrouter leg', () => {
+		const chain = buildProviders({ OPENROUTER_API_KEY: 'fake-openrouter' });
+		expect(chain.map((p) => p.name)).toEqual(['openrouter-gemini-3.5-flash-lite']);
 	});
 
 	it('never lists the same model twice', () => {
-		const names = buildProviders({ GEMINI_API_KEY: 'k', GROQ_API_KEY: 'k' }).map((p) => p.name);
+		const names = buildProviders({ OPENROUTER_API_KEY: 'k', GROQ_API_KEY: 'k' }).map((p) => p.name);
 		expect(new Set(names).size).toBe(names.length);
 	});
 
@@ -57,14 +55,13 @@ describe('buildProviders: chain composition', () => {
 		const chain = buildProviders({
 			OLLAMA_BASE_URL: 'http://127.0.0.1:11434',
 			OLLAMA_MODEL: 'llama3.2',
-			GEMINI_API_KEY: 'fake-gemini',
+			OPENROUTER_API_KEY: 'fake-openrouter',
 			GROQ_API_KEY: 'fake-groq'
 		});
 		expect(chain.map((p) => p.name)).toEqual([
 			'ollama-llama3.2',
-			'gemini-3.5-flash-lite',
-			'groq-gpt-oss-120b',
-			'gemini-3.1-flash-lite'
+			'openrouter-gemini-3.5-flash-lite',
+			'groq-gpt-oss-120b'
 		]);
 	});
 
@@ -72,7 +69,7 @@ describe('buildProviders: chain composition', () => {
 		expect(
 			buildProviders({
 				OLLAMA_BASE_URL: '',
-				GEMINI_API_KEY: '',
+				OPENROUTER_API_KEY: '',
 				GROQ_API_KEY: ''
 			})
 		).toEqual([]);
@@ -129,19 +126,17 @@ describe('buildOllamaProvider: request shape', () => {
 });
 
 describe('cloud provider invariants (regression net)', () => {
-	const cloudChain = () => buildProviders({ GEMINI_API_KEY: 'k', GROQ_API_KEY: 'k' });
+	const cloudChain = () => buildProviders({ OPENROUTER_API_KEY: 'k', GROQ_API_KEY: 'k' });
 	const bodyOf = (p: { buildRequest: (a: string, b: string) => { init: RequestInit } }) =>
 		JSON.parse(p.buildRequest('p', 'k').init.body as string);
 
 	// a provider must never be allowed to generate more than its timeout permits, or a
 	// full-budget response is aborted mid-flight and burns the fallback with it.
-	// slowest observed: 3.5 flash-lite 311 tok/s, 3.1 flash-lite 317, groq gpt-oss-120b 440
-	// (floored to 400 here)
+	// slowest observed: 3.5 flash-lite 311 tok/s, groq gpt-oss-120b 440 (floored to 400 here)
 	it('token budgets are reachable within each provider timeout', () => {
 		const floor: Record<string, number> = {
-			'gemini-3.5-flash-lite': 311,
-			'groq-gpt-oss-120b': 400,
-			'gemini-3.1-flash-lite': 300
+			'openrouter-gemini-3.5-flash-lite': 311,
+			'groq-gpt-oss-120b': 400
 		};
 		for (const p of cloudChain()) {
 			const body = bodyOf(p);
@@ -179,8 +174,8 @@ describe('cloud provider invariants (regression net)', () => {
 		}
 	});
 
-	it('cloud legs key on GEMINI_API_KEY / GROQ_API_KEY', () => {
-		expect(buildGoogleProvider('x', 'm').configKey).toBe('GEMINI_API_KEY');
+	it('cloud legs key on OPENROUTER_API_KEY / GROQ_API_KEY', () => {
+		expect(buildOpenRouterProvider('x', 'm').configKey).toBe('OPENROUTER_API_KEY');
 		expect(buildGroqProvider('x', 'm').configKey).toBe('GROQ_API_KEY');
 	});
 
@@ -292,7 +287,7 @@ describe('PROVIDER_ENV_KEYS covers every leg', () => {
 	// the assertion circular: dropping a name from the list would also drop it from the
 	// env, the leg would never build, and the test would pass while the route broke
 	const EVERY_PROVIDER_ENV: Record<string, string> = {
-		GEMINI_API_KEY: 'k',
+		OPENROUTER_API_KEY: 'k',
 		GROQ_API_KEY: 'k',
 		OLLAMA_BASE_URL: 'http://127.0.0.1:11434',
 		OLLAMA_MODEL: 'llama3.2',
@@ -314,9 +309,8 @@ describe('PROVIDER_ENV_KEYS covers every leg', () => {
 	it('builds every leg from a fully populated env', () => {
 		expect(buildProviders(EVERY_PROVIDER_ENV).map((p) => p.name)).toEqual([
 			'ollama-llama3.2',
-			'gemini-3.5-flash-lite',
-			'groq-gpt-oss-120b',
-			'gemini-3.1-flash-lite'
+			'openrouter-gemini-3.5-flash-lite',
+			'groq-gpt-oss-120b'
 		]);
 	});
 
